@@ -2,10 +2,8 @@
 
 import fitz as PyMuPdf
 import argparse
-import zlib
 import traceback
 import io
-from pikepdf import Pdf, PdfImage, Name
 from PIL import Image
 
 def load_args():
@@ -18,6 +16,14 @@ def load_args():
     args.add_argument('-res', '-r', dest='output_resolution', metavar='Output image resolution', action='store', type=int, help='Target page output height for images', default=1920)
 
     return args.parse_args()
+
+
+def alias_output_ext(output_ext: str):
+    match output_ext.lower():
+        case 'jpx' | 'jpg':
+            return 'jpeg'
+        case _:
+            return output_ext
 
 
 ####################
@@ -48,18 +54,12 @@ def main():
                 image_bbox = page.get_image_bbox(image_ref[7])
                 image_bbox_size = (image_bbox.x1 - image_bbox.x0, image_bbox.y1 - image_bbox.y0)
                 image_page_size_ratio = (image_bbox_size[0] / page_bbox.x1, image_bbox_size[1] / page_bbox.y1)
-                output_height = int(args.output_resolution * image_page_size_ratio[1])
-                output_width = int(output_height / image_ratio)
+                output_height = int(args.output_resolution * image_page_size_ratio[1]) or 1
+                output_width = int(output_height / image_ratio) or 1
 
                 # Break if we're going to upscale an image
                 if output_width >= image['width'] or output_height >= image['height']:
                     continue
-
-                print(f"{image_bbox_size}")
-                print(f"{image_page_size_ratio}")
-
-                print(f"i: {image['width']}x{image['height']}")
-                print(f"o: {output_width}x{output_height}")
 
                 # Load image binary
                 image_bytes = io.BytesIO(image['image'])
@@ -70,8 +70,9 @@ def main():
 
                 # Store image in a BytesIO and save it to the PDF
                 output_stream = io.BytesIO()
-                resized_image.save(output_stream, image['ext'])
+                resized_image.save(output_stream, alias_output_ext(image['ext']))
                 page.replace_image(image_ref[0], stream=output_stream)
+
             except Exception as e:
                 traceback.print_exception(e)
 
