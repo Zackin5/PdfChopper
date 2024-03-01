@@ -25,6 +25,22 @@ def alias_output_ext(output_ext: str):
         case _:
             return output_ext
 
+def is_transparent(img):
+    # Via https://stackoverflow.com/questions/43864101/python-pil-check-if-image-is-transparent
+    if img.info.get("transparency", None) is not None:
+        return True
+    if img.mode == "P":
+        transparent = img.info.get("transparency", -1)
+        for _, index in img.getcolors():
+            if index == transparent:
+                return True
+    elif img.mode == "RGBA":
+        extrema = img.getextrema()
+        if extrema[3][0] < 255:
+            return True
+
+    return False
+
 
 ####################
 ## Entry function ##
@@ -41,21 +57,33 @@ def main():
     # Iterate pages
     for page_n, page in enumerate(working_pdf):
         page_bbox = page.bound()
-        
+
         # Iterate images in pages
         img_count = 0
         for image_ref in page.get_images():
             try:
-                # raw_img = PdfImage(image).as_pil_image()
                 image = working_pdf.extract_image(image_ref[0])
+
+                # Skip images using a transparency mask
+                if image['smask'] > 0:
+                    continue
 
                 # Calculate new image size
                 image_ratio = image['height'] / image['width']
-                image_bbox = page.get_image_bbox(image_ref[7])
-                image_bbox_size = (image_bbox.x1 - image_bbox.x0, image_bbox.y1 - image_bbox.y0)
+                image_bboxes = page.get_image_rects(image_ref)
+
+                image_bbox_size = (0,0)
+                for bbox in image_bboxes:
+                    # Get largest bbox
+                    bbox_size = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0)
+                    if bbox_size[0] > image_bbox_size[0] or bbox_size[1] > image_bbox_size[1]:
+                        image_bbox_size = bbox_size
+
                 image_page_size_ratio = (image_bbox_size[0] / page_bbox.x1, image_bbox_size[1] / page_bbox.y1)
                 output_height = int(args.output_resolution * image_page_size_ratio[1]) or 1
                 output_width = int(output_height / image_ratio) or 1
+
+                # print(f"From {image['width']}x{image['height']} to {output_width}x{output_height}")
 
                 # Break if we're going to upscale an image
                 if output_width >= image['width'] or output_height >= image['height']:
@@ -70,7 +98,10 @@ def main():
 
                 # Store image in a BytesIO and save it to the PDF
                 output_stream = io.BytesIO()
-                resized_image.save(output_stream, alias_output_ext(image['ext']))
+                if is_transparent(pil_img):
+                    resized_image.save(output_stream, alias_output_ext(image['ext']), optimize=True)
+                else:
+                    resized_image.save(output_stream, 'jpeg', optimize=True)
                 page.replace_image(image_ref[0], stream=output_stream)
 
             except Exception as e:
