@@ -25,6 +25,7 @@ def alias_output_ext(output_ext: str):
         case _:
             return output_ext
 
+
 def is_transparent(img):
     # Via https://stackoverflow.com/questions/43864101/python-pil-check-if-image-is-transparent
     if img.info.get("transparency", None) is not None:
@@ -40,6 +41,53 @@ def is_transparent(img):
             return True
 
     return False
+
+
+def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], page_n: int, image_n: int):
+    # Load image binary
+    image_bytes = io.BytesIO(pdf_image['image'])
+    pil_img = Image.open(image_bytes)
+
+    # Resize image
+    resized_image = pil_img.resize(output_res)
+
+    # Debug save
+    # pil_img.save(f"temp\{page_n}_{image_n}_0.{pdf_image['ext']}")
+    # resized_image.save(f"temp\{page_n}_{image_n}_1.{pdf_image['ext']}")
+
+    # Store image in a BytesIO and save it to the PDF
+    output_stream = io.BytesIO()
+    if is_transparent(pil_img):
+        resized_image.save(output_stream, alias_output_ext(pdf_image['ext']), optimize=True)
+    else:
+        resized_image.save(output_stream, 'jpeg', optimize=True)
+    page.replace_image(xref, stream=output_stream)
+
+
+def sort_smask_images(image_list: list) -> tuple[list]:
+    '''
+    Splits list of images into normal and mask images.
+    List 1 are normal images, List 2 are mask images
+    '''
+
+    # Find transparent images IDs
+    smask_ids = []
+    for image in image_list:
+        if image[1] > 0:
+            smask_ids.append(image[1])
+
+    # Split list and rejoin with smask images at end
+    normal_images = list()
+    smask_images = list()
+
+    for image in image_list:
+        xref = image[0]
+        if xref in smask_ids:
+            smask_images.append(image)
+        else:
+            normal_images.append(image)
+
+    return (normal_images, smask_images)
 
 
 ####################
@@ -60,20 +108,15 @@ def main():
 
         # Iterate images in pages
         img_count = 0
-        for image_n, image_ref in enumerate(page.get_images()):
+        images, masks = sort_smask_images(page.get_images())
+        # TODO: handle mask images
+        for image_n, image_ref in enumerate(images):
             try:
                 image = working_pdf.extract_image(image_ref[0])
 
-
-                # Load image binary
-                image_bytes = io.BytesIO(image['image'])
-                pil_img = Image.open(image_bytes)
-
-                pil_img.save(f"temp\{page_n}_{image_n}_0.{image['ext']}")
-
                 # Skip images using a transparency mask
-                if image['smask'] > 0:
-                    continue
+                # if image['smask'] > 0:
+                    # continue
 
                 # Calculate new image size
                 image_ratio = image['height'] / image['width']
@@ -97,18 +140,7 @@ def main():
                     continue
 
                 # Resize image
-                resized_image = pil_img.resize((output_width, output_height))
-
-                # Debug save
-                # resized_image.save(f"temp\{page_n}_{image_n}_1.{image['ext']}")
-
-                # Store image in a BytesIO and save it to the PDF
-                output_stream = io.BytesIO()
-                if is_transparent(pil_img):
-                    resized_image.save(output_stream, alias_output_ext(image['ext']), optimize=True)
-                else:
-                    resized_image.save(output_stream, 'jpeg', optimize=True)
-                page.replace_image(image_ref[0], stream=output_stream)
+                resize_image(image, image_ref[0], page, (output_width, output_height), page_n, image_n)
 
             except Exception as e:
                 traceback.print_exception(e)
