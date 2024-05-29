@@ -60,9 +60,16 @@ def main():
 
         # Iterate images in pages
         img_count = 0
-        for image_ref in page.get_images():
+        for image_n, image_ref in enumerate(page.get_images()):
             try:
                 image = working_pdf.extract_image(image_ref[0])
+
+
+                # Load image binary
+                image_bytes = io.BytesIO(image['image'])
+                pil_img = Image.open(image_bytes)
+
+                pil_img.save(f"temp\{page_n}_{image_n}_0.{image['ext']}")
 
                 # Skip images using a transparency mask
                 if image['smask'] > 0:
@@ -72,7 +79,7 @@ def main():
                 image_ratio = image['height'] / image['width']
                 image_bboxes = page.get_image_rects(image_ref)
 
-                image_bbox_size = (0,0)
+                image_bbox_size = (image['xres'], image['yres'])
                 for bbox in image_bboxes:
                     # Get largest bbox
                     bbox_size = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0)
@@ -89,12 +96,11 @@ def main():
                 if output_width >= image['width'] or output_height >= image['height']:
                     continue
 
-                # Load image binary
-                image_bytes = io.BytesIO(image['image'])
-                pil_img = Image.open(image_bytes)
-
                 # Resize image
                 resized_image = pil_img.resize((output_width, output_height))
+
+                # Debug save
+                # resized_image.save(f"temp\{page_n}_{image_n}_1.{image['ext']}")
 
                 # Store image in a BytesIO and save it to the PDF
                 output_stream = io.BytesIO()
