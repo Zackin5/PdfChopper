@@ -45,53 +45,93 @@ def is_transparent(img):
     return False
 
 
-def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], transparent: bool = False, 
-                 debug: bool = False, debug_name_prefix: str = ''):
+def replace_masked_image(page: PyMuPdf.Page, xref: int, *, filename=None, pixmap=None, stream=None, mask_stream=None):
+    # Copied straight from PyMuPdf source
+    """Replace the image referred to by xref.
+
+    Replace the image by changing the object definition stored under xref. This
+    will leave the pages appearance instructions intact, so the new image is
+    being displayed with the same bbox, rotation etc.
+    By providing a small fully transparent image, an effect as if the image had
+    been deleted can be achieved.
+    A typical use may include replacing large images by a smaller version,
+    e.g. with a lower resolution or graylevel instead of colored.
+
+    Args:
+        xref: the xref of the image to replace.
+        filename, pixmap, stream: exactly one of these must be provided. The
+            meaning being the same as in Page.insert_image.
+    """
+    doc = page.parent  # the owning document
+    if not doc.xref_is_image(xref):
+        raise ValueError("xref not an image")  # insert new image anywhere in page
+    if bool(filename) + bool(stream) + bool(pixmap) != 1:
+        raise ValueError("Exactly one of filename/stream/pixmap must be given")
+    new_xref = page.insert_image(
+        page.rect, filename=filename, stream=stream, pixmap=pixmap, mask=mask_stream
+    )
+    doc.xref_copy(new_xref, xref)  # copy over new to old
+    last_contents_xref = page.get_contents()[-1]
+    # new image insertion has created a new /Contents source,
+    # which we will set to spaces now
+    doc.update_stream(last_contents_xref, b" ")
+
+
+def resize_image_bytes(image_bytes: io.BytesIO, output_res: tuple[int], image_ext: str) -> io.BytesIO:
+    pil_img = Image.open(image_bytes)
+
+    pil_img = pil_img.resize(output_res)
+
+    output_stream = io.BytesIO()
+    pil_img.save(output_stream, image_ext, optimize=True)
+
+    return output_stream
+
+
+def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], debug: bool = False, debug_name_prefix: str = ''):
     # Break if we're going to upscale an image
     if output_res[0] >= pdf_image['width'] or output_res[1] >= pdf_image['height']:
         return
 
-    # Load image pixelmap info
-    image_pixmap = PyMuPdf.Pixmap(pdf_image['image'])
-
-    # Resize single pixel color images to 1x1
-    if image_pixmap.is_unicolor:
-        output_res = (1,1)
-
     # Load image binary
     image_bytes = io.BytesIO(pdf_image['image'])
     pil_img = Image.open(image_bytes)
-
-    # TODO: why does resaving a masked image break transparency?
-    if pdf_image['smask'] > 0:
-        return
-    
-    if image_pixmap.is_monochrome:
-        if debug:
-            print("debug: is monochrome")
-
-        pil_img.convert(mode='1')
 
     # Resize image
     resized_image = pil_img.resize(output_res)
 
     # Determine output format (eg, if we can strip transparency)
     output_ext = 'jpeg'
-    if transparent or pdf_image['smask'] > 0 or is_transparent(pil_img):
+    if is_transparent(pil_img):
         output_ext = alias_output_ext(pdf_image['ext'])
 
     if debug and output_ext is not pdf_image['ext']:
         print(f"debug: from {pdf_image['ext']} to {output_ext}")
+    
+    # Prep any transparency mask
+    smask_bytes = None
+    if pdf_image['smask'] > 0:
+        smask_image = page.parent.extract_image(pdf_image['smask'])
+
+        smask_bytes = resize_image_bytes(io.BytesIO(smask_image['image']), output_res, alias_output_ext(smask_image['ext']))
 
     # Debug save
     if debug:
-        pil_img.save(f"temp\{debug_name_prefix}_i.{pdf_image['ext']}")
-        resized_image.save(f"temp\{debug_name_prefix}_o.{output_ext}")
+        try:
+            pil_img.save(f"temp\{debug_name_prefix}_i.{pdf_image['ext']}")
+            resized_image.save(f"temp\{debug_name_prefix}_o.{output_ext}")
+        except Exception as e:
+            traceback.print_exception(e)
+            print(f"Failed to write debug image {debug_name_prefix}")
 
     # Store image in a BytesIO and save it to the PDF
     output_stream = io.BytesIO()
     resized_image.save(output_stream, output_ext, optimize=True)
-    page.replace_image(xref, stream=output_stream)
+
+    if not smask_bytes:
+        page.replace_image(xref, stream=output_stream)
+    else:
+        replace_masked_image(page, xref, stream=output_stream, mask_stream=smask_bytes)
 
 
 def sort_smask_images(image_list: list) -> tuple[list]:
@@ -183,40 +223,12 @@ def main():
 
                 # Resize image
                 resize_image(image, xref, page, (output_res[0], output_res[1]),
-                             debug=args.debug, debug_name_prefix=f"{page_n}_{xref}")
+                            debug=args.debug, debug_name_prefix=f"{page_n}_{xref}")
 
             except Exception as e:
                 print(f"EXCEPTION AT {page_n}:{image_n}")
                 traceback.print_exception(e)
 
-            img_count += 1
-
-        # Process image masks
-        for mask_n, smask_info in enumerate(masks.items()):
-            try:
-                mask_xref = smask_info[0]
-                image_xrefs = smask_info[1]
-                mask = working_pdf.extract_image(mask_xref)
-
-                # Get size of largest image using mask
-                output_res = (0,0)
-                for image_xref in image_xrefs:
-                    image = working_pdf.extract_image(image_xref)
-
-                    if image['width'] * image['height'] > output_res[0] * output_res[1]:
-                        output_res = (image['width'], image['height'])
-
-                if args.debug:
-                    print(f"debug: mask {page_n}:{xref} from {image['width']}x{image['height']} to {output_res[0]}x{output_res[1]}")
-
-                # Resize mask with parent image dimensions
-                resize_image(mask, mask_xref, page, (output_res[0], output_res[1]), transparent=True,
-                             debug=args.debug, debug_name_prefix=f"{page_n}_{mask_xref}m")
-
-            except Exception as e:
-                print(f"EXCEPTION AT {page_n}:m{mask_n}")
-                traceback.print_exception(e)
-            
             img_count += 1
 
         # Info output
