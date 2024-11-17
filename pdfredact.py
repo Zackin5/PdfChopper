@@ -13,7 +13,7 @@ def load_args():
     args = argparse.ArgumentParser()
     args.add_argument('input_path', metavar='Input PDF file path', action='store', type=str, help='Path to input PDF')
     args.add_argument('output_path', metavar='Output PDF file path', action='store', type=str, help='Output path for final PDF file')
-    args.add_argument('-redact', '-r', dest='redaction', metavar='Redaction string', action='store', type=str, help='Regex match string to redact', required=True)
+    args.add_argument('-redact', '-r', dest='redactions', metavar='Redaction string', action='extend', nargs="+", type=str, help='Regex match strings to redact', required=True)
 
     return args.parse_args()
 
@@ -36,7 +36,7 @@ def main():
     working_pdf = PyMuPdf.open(args.input_path)
 
     max_print_length = os.get_terminal_size()[0] -4 -2 # Console width - tab size - two " chars
-    compiled_re = re.compile(args.redaction)
+    compiled_regexes = [re.compile(redaction) for redaction in args.redactions]
 
     print('Redacting...')
 
@@ -45,23 +45,26 @@ def main():
         # Extract text blocks
         page_text_blocks = page.get_text('blocks')
 
-        # Enumerate strings in text blocks with regex match
-        text_matches = [w for w in page_text_blocks if compiled_re.search(w[4])]
+        redactions: 'set[str]' = set()
+        for compiled_re in compiled_regexes:
+            # Enumerate strings in text blocks with regex match
+            text_matches = [w for w in page_text_blocks if compiled_re.search(w[4])]
 
-        # Flag matches for redaction
-        for quad in text_matches:
-            page.add_redact_annot(quad[:4], fill=False) # :4 slices the block into a coordinate
+            # Flag matches for redaction
+            for quad in text_matches:
+                page.add_redact_annot(quad[:4], fill=False) # :4 slices the block into a coordinate
 
-        page.apply_redactions(
-            images=PyMuPdf.PDF_REDACT_IMAGE_NONE,
-            graphics=PyMuPdf.PDF_REDACT_LINE_ART_NONE,
-            text=PyMuPdf.PDF_REDACT_TEXT_REMOVE
-        )
+            page.apply_redactions(
+                images=PyMuPdf.PDF_REDACT_IMAGE_NONE,
+                graphics=PyMuPdf.PDF_REDACT_LINE_ART_NONE,
+                text=PyMuPdf.PDF_REDACT_TEXT_REMOVE
+            )
 
-        if len(text_matches) > 0:
+            redactions.update([match[4].replace("\r"," ").replace("\n"," ").strip()[:max_print_length] for match in text_matches])
+
+        if len(redactions) > 0:
             print(f'Page {page_n+1}/{len(working_pdf)} redacted {len(text_matches)} text items:')
-            for match in text_matches:
-                formatted_match = match[4].replace("\r"," ").replace("\n"," ").strip()[:max_print_length]
+            for formatted_match in redactions:
                 print(f'\t\"{formatted_match}\"')
 
     print('Writing output...')
