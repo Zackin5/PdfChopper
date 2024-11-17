@@ -89,13 +89,21 @@ def resize_image_bytes(image_bytes: io.BytesIO, output_res: tuple[int], image_ex
 
 
 def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], debug: bool = False, debug_name_prefix: str = ''):
-    # Break if we're going to upscale an image
-    if output_res[0] >= pdf_image['width'] or output_res[1] >= pdf_image['height']:
-        return
-
     # Load image binary
     image_bytes = io.BytesIO(pdf_image['image'])
     pil_img = Image.open(image_bytes)
+
+    # Debug save input
+    if debug:
+        try:
+            pil_img.save(f"temp\{debug_name_prefix}_i.{pdf_image['ext']}")
+        except Exception as e:
+            traceback.print_exception(e)
+            print(f"Failed to write debug image {debug_name_prefix}_i")
+
+    # Break if we're going to upscale an image
+    if output_res[0] >= pdf_image['width'] or output_res[1] >= pdf_image['height']:
+        return
 
     # Resize image
     resized_image = pil_img.resize(output_res)
@@ -115,14 +123,14 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], de
 
         smask_bytes = resize_image_bytes(io.BytesIO(smask_image['image']), output_res, alias_output_ext(smask_image['ext']))
 
-    # Debug save
+    # Debug save output
     if debug:
         try:
             pil_img.save(f"temp\{debug_name_prefix}_i.{pdf_image['ext']}")
             resized_image.save(f"temp\{debug_name_prefix}_o.{output_ext}")
         except Exception as e:
             traceback.print_exception(e)
-            print(f"Failed to write debug image {debug_name_prefix}")
+            print(f"Failed to write debug image {debug_name_prefix}_o")
 
     # Store image in a BytesIO and save it to the PDF
     output_stream = io.BytesIO()
