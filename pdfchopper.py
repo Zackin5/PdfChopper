@@ -210,6 +210,8 @@ def main():
 
     working_pdf = PyMuPdf.open(args.input_path)
 
+    print('Resizing images...')
+
     # Iterate pages
     for page_n, page in enumerate(working_pdf):
         img_count = 0
