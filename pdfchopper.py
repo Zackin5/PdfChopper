@@ -6,6 +6,8 @@ import traceback
 import io
 from PIL import Image
 from pathlib import Path
+import numpy as np
+import json
 
 def load_args():
     """
@@ -16,6 +18,7 @@ def load_args():
     args.add_argument('output_path', metavar='Output PDF file path', action='store', type=str, help='Output path for final PDF file')
     args.add_argument('-res', '-r', dest='output_resolution', metavar='Output image resolution', action='store', type=int, help='Target page output height for images', default=1920)
     args.add_argument('-debug', '-d', dest='debug', action='store_true', help='Writes debug output to ./temp')
+    args.add_argument('-ignorecmyk', '-icmyk', dest='ignore_cmyk', action='store_true', help='Ignores CMYK palette conversion')
 
     return args.parse_args()
 
@@ -88,7 +91,7 @@ def resize_image_bytes(image_bytes: io.BytesIO, output_res: tuple[int], image_ex
     return output_stream
 
 
-def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], debug: bool = False, debug_name_prefix: str = ''):
+def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], ignore_cmyk: bool = False, debug: bool = False, debug_name_prefix: str = ''):
     # Load image binary
     image_bytes = io.BytesIO(pdf_image['image'])
     pil_img = Image.open(image_bytes)
@@ -96,7 +99,14 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], de
     # Debug save input
     if debug:
         try:
-            pil_img.save(f"temp\{debug_name_prefix}_i.{pdf_image['ext']}")
+            output_dir = Path("temp")
+            output_dir.mkdir(exist_ok=True)
+
+            pil_img.save(f"temp\{debug_name_prefix}_i_{pil_img.mode}.{pdf_image['ext']}")
+
+            with open(f"temp\{debug_name_prefix}.json", 'w') as f:
+                json.dump(pdf_image, f, skipkeys=True, indent="")
+
         except Exception as e:
             traceback.print_exception(e)
             print(f"Failed to write debug image {debug_name_prefix}_i")
@@ -108,13 +118,27 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], de
     # Resize image
     resized_image = pil_img.resize(output_res)
 
+    # Handle special colourspace inversion cases
+    if not ignore_cmyk and resized_image.mode in ('CMYK', 'L'):
+        # https://stackoverflow.com/questions/33101659/convert-from-cmyk-to-rgb
+        imgData = np.frombuffer(resized_image.tobytes(), dtype='B')
+        invData = np.full(imgData.shape, 255, dtype='B')
+        invData -= imgData
+        resized_image = Image.frombytes(resized_image.mode, resized_image.size, invData.tobytes())
+        if debug:
+            try:
+                resized_image.save(f"temp\{debug_name_prefix}_i_{resized_image.mode}_converted.{pdf_image['ext']}")
+            except Exception as e:
+                traceback.print_exception(e)
+                print(f"Failed to write {resized_image.mode} converted debug image {debug_name_prefix}_i")
+
     # Determine output format (eg, if we can strip transparency)
     output_ext = 'jpeg'
     if is_transparent(pil_img):
         output_ext = alias_output_ext(pdf_image['ext'])
 
     if debug and output_ext is not pdf_image['ext']:
-        print(f"debug: from {pdf_image['ext']} to {output_ext}")
+        print(f"debug: from {pdf_image['ext']} ({resized_image.mode}) to {output_ext}")
     
     # Prep any transparency mask
     smask_bytes = None
@@ -126,7 +150,6 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], de
     # Debug save output
     if debug:
         try:
-            pil_img.save(f"temp\{debug_name_prefix}_i.{pdf_image['ext']}")
             resized_image.save(f"temp\{debug_name_prefix}_o.{output_ext}")
         except Exception as e:
             traceback.print_exception(e)
@@ -233,6 +256,7 @@ def main():
 
                 # Resize image
                 resize_image(image, xref, page, (output_res[0], output_res[1]),
+                            ignore_cmyk=args.ignore_cmyk,
                             debug=args.debug, debug_name_prefix=f"{page_n}_{xref}")
 
             except Exception as e:
