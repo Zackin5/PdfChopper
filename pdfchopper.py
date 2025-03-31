@@ -8,6 +8,8 @@ from PIL import Image
 from pathlib import Path
 import numpy as np
 import json
+import asyncio
+import copy
 
 def load_args():
     """
@@ -91,7 +93,7 @@ def resize_image_bytes(image_bytes: io.BytesIO, output_res: tuple[int], image_ex
     return output_stream
 
 
-def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], ignore_cmyk: bool = False, debug: bool = False, debug_name_prefix: str = ''):
+async def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], ignore_cmyk: bool = False, debug: bool = False, debug_name_prefix: str = ''):
     # Load image binary
     image_bytes = io.BytesIO(pdf_image['image'])
     pil_img = Image.open(image_bytes)
@@ -102,14 +104,19 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], ig
             output_dir = Path("temp")
             output_dir.mkdir(exist_ok=True)
 
+            # Write input image (debug)
             pil_img.save(f"temp\{debug_name_prefix}_i_{pil_img.mode}.{pdf_image['ext']}")
 
+            # Copy pdf info, truncate image data, write output (debug)
             with open(f"temp\{debug_name_prefix}.json", 'w') as f:
-                json.dump(pdf_image, f, skipkeys=True, indent="")
+                imginfo = copy.copy(pdf_image)
+                imginfo['image'] = None
+                json.dump(imginfo, f, skipkeys=True, indent="")
 
         except Exception as e:
+            # Debug exception hanlding
             traceback.print_exception(e)
-            print(f"Failed to write debug image {debug_name_prefix}_i")
+            print(f"d{debug_name_prefix}: Failed to write debug image {debug_name_prefix}_i")
 
     # Break if we're going to upscale an image
     if output_res[0] >= pdf_image['width'] or output_res[1] >= pdf_image['height']:
@@ -126,11 +133,12 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], ig
         invData -= imgData
         resized_image = Image.frombytes(resized_image.mode, resized_image.size, invData.tobytes())
         if debug:
+            # Write debug image
             try:
                 resized_image.save(f"temp\{debug_name_prefix}_i_{resized_image.mode}_converted.{pdf_image['ext']}")
             except Exception as e:
                 traceback.print_exception(e)
-                print(f"Failed to write {resized_image.mode} converted debug image {debug_name_prefix}_i")
+                print(f"d{debug_name_prefix}: Failed to write {resized_image.mode} converted debug image {debug_name_prefix}_i")
 
     # Determine output format (eg, if we can strip transparency)
     output_ext = 'jpeg'
@@ -138,7 +146,7 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], ig
         output_ext = alias_output_ext(pdf_image['ext'])
 
     if debug and output_ext is not pdf_image['ext']:
-        print(f"debug: from {pdf_image['ext']} ({resized_image.mode}) to {output_ext}")
+        print(f"d{debug_name_prefix}: from {pdf_image['ext']} ({resized_image.mode}) to {output_ext}")
     
     # Prep any transparency mask
     smask_bytes = None
@@ -153,7 +161,7 @@ def resize_image(pdf_image, xref, page: PyMuPdf.Page, output_res: tuple[int], ig
             resized_image.save(f"temp\{debug_name_prefix}_o.{output_ext}")
         except Exception as e:
             traceback.print_exception(e)
-            print(f"Failed to write debug image {debug_name_prefix}_o")
+            print(f"d{debug_name_prefix}: Failed to write debug image {debug_name_prefix}_o")
 
     # Store image in a BytesIO and save it to the PDF
     output_stream = io.BytesIO()
@@ -196,7 +204,7 @@ def sort_smask_images(image_list: list) -> tuple[list]:
     return (normal_images, smask_ids)
 
 
-def calculate_image_resize(image, image_xref: int, page: PyMuPdf.Page, output_resolution_y: int) -> tuple[int]:
+async def calculate_image_resize(image, image_xref: int, page: PyMuPdf.Page, output_resolution_y: int) -> tuple[int]:
     page_bbox = page.bound()
 
     image_ratio = image['height'] / image['width']
@@ -216,11 +224,35 @@ def calculate_image_resize(image, image_xref: int, page: PyMuPdf.Page, output_re
     return (output_width, output_height)
 
 
+async def process_image(working_pdf, page_n, page, image_n, image_ref, output_resolution, ignore_cmyk: bool = False, debug: bool = False):
+    try:
+        xref = image_ref[0]
+        image = working_pdf.extract_image(xref)
+        debug_name_prefix=f"{page_n}_{xref}"
+        print(f"d{debug_name_prefix}: start")
+
+        # Calculate new image size
+        output_res = await calculate_image_resize(image, xref, page, output_resolution)
+
+        if debug:
+            print(f"d{debug_name_prefix}: image {page_n}:{xref} from {image['width']}x{image['height']} to {output_res[0]}x{output_res[1]}")
+
+        # Resize image
+        await resize_image(image, xref, page, (output_res[0], output_res[1]),
+                    ignore_cmyk,
+                    debug, debug_name_prefix)
+        
+        print(f"d{debug_name_prefix}: end")
+
+    except Exception as e:
+        print(f"EXCEPTION AT {page_n}:{image_n}")
+        traceback.print_exception(e)
+
 ####################
 ## Entry function ##
 ####################
 
-def main():
+async def main():
     """
     Entry function
     """
@@ -237,37 +269,19 @@ def main():
 
     # Iterate pages
     for page_n, page in enumerate(working_pdf):
-        img_count = 0
 
         # Get images in page
         images, masks = sort_smask_images(page.get_images())
 
         # Process images
-        for image_n, image_ref in enumerate(images):
-            try:
-                xref = image_ref[0]
-                image = working_pdf.extract_image(xref)
-
-                # Calculate new image size
-                output_res = calculate_image_resize(image, xref, page, args.output_resolution)
-
-                if args.debug:
-                    print(f"debug: image {page_n}:{xref} from {image['width']}x{image['height']} to {output_res[0]}x{output_res[1]}")
-
-                # Resize image
-                resize_image(image, xref, page, (output_res[0], output_res[1]),
-                            ignore_cmyk=args.ignore_cmyk,
-                            debug=args.debug, debug_name_prefix=f"{page_n}_{xref}")
-
-            except Exception as e:
-                print(f"EXCEPTION AT {page_n}:{image_n}")
-                traceback.print_exception(e)
-
-            img_count += 1
+        async with asyncio.TaskGroup() as processing_tasks:
+            for image_n, image_ref in enumerate(images):
+                processing_tasks.create_task(
+                    process_image(working_pdf, page_n, page, image_n, image_ref, args.output_resolution, args.ignore_cmyk, args.debug))
 
         # Info output
-        if img_count > 0:
-            print(f'Page {page_n+1}/{len(working_pdf)} had {img_count} images')
+        if len(images) > 0:
+            print(f'Page {page_n+1}/{len(working_pdf)} had {len(images)} images')
 
     print('Writing output...')
 
@@ -276,4 +290,4 @@ def main():
     print('Complete')
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
