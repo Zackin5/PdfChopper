@@ -229,7 +229,8 @@ async def process_image(working_pdf, page_n, page, image_n, image_ref, output_re
         xref = image_ref[0]
         image = working_pdf.extract_image(xref)
         debug_name_prefix=f"{page_n}_{xref}"
-        print(f"d{debug_name_prefix}: start")
+        if debug:
+            print(f"d{debug_name_prefix}: start")
 
         # Calculate new image size
         output_res = await calculate_image_resize(image, xref, page, output_resolution)
@@ -241,8 +242,9 @@ async def process_image(working_pdf, page_n, page, image_n, image_ref, output_re
         await resize_image(image, xref, page, (output_res[0], output_res[1]),
                     ignore_cmyk,
                     debug, debug_name_prefix)
-        
-        print(f"d{debug_name_prefix}: end")
+
+        if debug:
+            print(f"d{debug_name_prefix}: end")
 
     except Exception as e:
         print(f"EXCEPTION AT {page_n}:{image_n}")
